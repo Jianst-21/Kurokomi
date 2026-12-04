@@ -32,7 +32,10 @@ export async function GET(req: NextRequest) {
       }
 
       const comics = await searchQimanga(title);
-      return NextResponse.json({ comics }, { headers: CACHE_HEADERS });
+      return NextResponse.json(
+        { comics },
+        { headers: comics.length > 0 ? CACHE_HEADERS : NO_STORE_HEADERS }
+      );
     }
 
     if (action === 'detail') {

@@ -352,15 +352,16 @@ function mergeTwoComicItems(existing: ComicCardItem, incoming: ComicCardItem): C
   let resultCover = pickPreferredCover(existing.coverUrl, existing.id, incoming.coverUrl, incoming.id);
   let resultType = existing.type;
   let resultLatestChapter = existing.latestChapter;
-  let resultIsFullColor = existing.isFullColor;
+  const resultIsFullColor = Boolean(existing.isFullColor || incoming.isFullColor);
   let resultUpdatedAt = existing.updatedAt;
 
   if (getProviderPriority(incoming.id) < getProviderPriority(existing.id)) {
     resultId = incoming.id;
     if (incoming.type && incoming.type !== 'other') resultType = incoming.type;
     if (incoming.latestChapter) resultLatestChapter = incoming.latestChapter;
-    if (incoming.isFullColor !== undefined) resultIsFullColor = incoming.isFullColor;
     if (incoming.updatedAt) resultUpdatedAt = incoming.updatedAt;
+  } else if ((!resultType || resultType === 'other') && incoming.type && incoming.type !== 'other') {
+    resultType = incoming.type;
   }
 
   // If altTitle equals title after normalization, omit it
@@ -374,6 +375,11 @@ function mergeTwoComicItems(existing: ComicCardItem, incoming: ComicCardItem): C
     ...(incoming.altTitles || []),
   ].filter(Boolean)));
 
+  const combinedGenres = Array.from(new Set([
+    ...(existing.genres || []),
+    ...(incoming.genres || []),
+  ].filter(Boolean)));
+
   return {
     id: resultId,
     title: preferredTitle,
@@ -384,7 +390,7 @@ function mergeTwoComicItems(existing: ComicCardItem, incoming: ComicCardItem): C
     latestChapter: resultLatestChapter,
     updatedAt: resultUpdatedAt,
     isFullColor: resultIsFullColor,
-    genres: filterSafeGenres(existing.genres || incoming.genres),
+    genres: filterSafeGenres(combinedGenres),
   };
 }
 
@@ -616,6 +622,19 @@ export function deduplicateComics(comics: ComicCardItem[]): ComicCardItem[] {
   return clusters.map(cl => cl.item).filter(isSafeContent);
 }
 
+function normalizeGenreKey(genre: string): string {
+  return (genre || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+async function fetchProviderSearchJson(url: string): Promise<ComicCardItem[]> {
+  const res = await fetch(url);
+  if (!res.ok) {
+    throw new Error(`Search provider failed with status ${res.status}`);
+  }
+  const data = await res.json();
+  return data.comics || [];
+}
+
 export async function searchComicsUnified(
   query: string,
   options?: FilterOptions
@@ -627,39 +646,32 @@ export async function searchComicsUnified(
     return await mangadex.searchComics('', options);
   }
 
+  // Local providers do not support offset pagination; only paginate via MangaDex on subsequent pages
+  if (options?.offset && options.offset > 0) {
+    return await mangadex.searchComics(cleanQuery, options);
+  }
+
   const isBrowser = typeof window !== 'undefined' && !process.env.VITEST;
 
   const komikuPromise = isBrowser
-    ? fetch(`/api/komiku?action=search&q=${encodeURIComponent(cleanQuery)}`)
-        .then(r => r.ok ? r.json() : { comics: [] })
-        .then(d => d.comics || [])
-        .catch(() => [])
-    : searchKomiku(cleanQuery).catch(() => []);
+    ? fetchProviderSearchJson(`/api/komiku?action=search&q=${encodeURIComponent(cleanQuery)}`)
+    : searchKomiku(cleanQuery);
 
   const komikindoPromise = isBrowser
-    ? fetch(`/api/komikindo?action=search&q=${encodeURIComponent(cleanQuery)}`)
-        .then(r => r.ok ? r.json() : { comics: [] })
-        .then(d => d.comics || [])
-        .catch(() => [])
-    : searchKomikindo(cleanQuery).catch(() => []);
+    ? fetchProviderSearchJson(`/api/komikindo?action=search&q=${encodeURIComponent(cleanQuery)}`)
+    : searchKomikindo(cleanQuery);
 
   const softkomikPromise = isBrowser
-    ? fetch(`/api/softkomik?action=search&q=${encodeURIComponent(cleanQuery)}`)
-        .then(r => r.ok ? r.json() : { comics: [] })
-        .then(d => d.comics || [])
-        .catch(() => [])
-    : searchSoftkomik(cleanQuery).catch(() => []);
+    ? fetchProviderSearchJson(`/api/softkomik?action=search&q=${encodeURIComponent(cleanQuery)}`)
+    : searchSoftkomik(cleanQuery);
 
   const qimangaPromise = isBrowser
-    ? fetch(`/api/qimanga?action=search&q=${encodeURIComponent(cleanQuery)}`)
-        .then(r => r.ok ? r.json() : { comics: [] })
-        .then(d => d.comics || [])
-        .catch(() => [])
-    : searchQimanga(cleanQuery).catch(() => []);
+    ? fetchProviderSearchJson(`/api/qimanga?action=search&q=${encodeURIComponent(cleanQuery)}`)
+    : searchQimanga(cleanQuery);
 
-  const mdPromise = mangadex.searchComics(cleanQuery, options).catch(() => []);
+  const mdPromise = mangadex.searchComics(cleanQuery, options);
 
-  const [komikuRes, komikindoRes, softkomikRes, qimangaRes, mdRes] = await Promise.all([
+  const settled = await Promise.allSettled([
     komikuPromise,
     komikindoPromise,
     softkomikPromise,
@@ -667,23 +679,38 @@ export async function searchComicsUnified(
     mdPromise,
   ]);
 
-  let combined = [
-    ...(komikuRes || []),
-    ...(komikindoRes || []),
-    ...(softkomikRes || []),
-    ...(qimangaRes || []),
-    ...(mdRes || []),
-  ].filter(isSafeContent);
+  if (settled.every(r => r.status === 'rejected')) {
+    throw new Error('Gagal memuat hasil pencarian dari semua sumber.');
+  }
+
+  const combined = settled
+    .flatMap(r => (r.status === 'fulfilled' && Array.isArray(r.value) ? r.value : []))
+    .filter(isSafeContent);
+
+  // Deduplicate first so merged entries inherit genres, isFullColor, and type across providers
+  let results = deduplicateComics(combined);
 
   // Apply comic type filtering if specified
   if (options?.type && options.type !== 'all') {
-    combined = combined.filter(c => c.type === options.type);
+    results = results.filter(c => c.type === options.type);
   }
 
-  const deduplicated = deduplicateComics(combined);
+  // Apply full-color filtering if specified
+  if (options?.isColor) {
+    results = results.filter(c => Boolean(c.isFullColor));
+  }
+
+  // Apply genre filtering if specified
+  if (options?.genre) {
+    const targetGenre = normalizeGenreKey(options.genre);
+    results = results.filter(c =>
+      Array.isArray(c.genres) &&
+      c.genres.some(g => normalizeGenreKey(g) === targetGenre)
+    );
+  }
 
   // Sort results by relevance to search query (exact match on main title or altTitle)
-  return deduplicated.sort((a, b) => {
+  return results.sort((a, b) => {
     const scoreA = Math.max(
       scoreTitleMatch(cleanQuery, a.title),
       a.altTitle ? scoreTitleMatch(cleanQuery, a.altTitle) : 0

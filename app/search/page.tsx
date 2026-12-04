@@ -1,16 +1,22 @@
 'use client';
 
-import React, { useState, useEffect, useRef, useTransition } from 'react';
+import React, { Suspense, useState, useEffect, useRef, useTransition } from 'react';
+import { useSearchParams } from 'next/navigation';
 import { Search, X, SlidersHorizontal, RefreshCw, AlertCircle, ChevronDown } from 'lucide-react';
 import { ComicCardItem, ComicType } from '@/lib/types';
 import { searchComicsUnified } from '@/lib/aggregator';
 import { ComicCard } from '@/components/ComicCard';
 import { BottomNav } from '@/components/BottomNav';
 import { DesktopNavbar } from '@/components/DesktopNavbar';
-import { SearchFilterModal } from '@/components/SearchFilterModal';
+import { SearchFilterModal, SearchFilterValues } from '@/components/SearchFilterModal';
 
-export default function SearchPage() {
-  const [searchQuery, setSearchQuery] = useState('');
+const CACHE_TTL_MS = 60 * 1000;
+
+function SearchPageContent() {
+  const searchParams = useSearchParams();
+  const urlQuery = searchParams.get('q') || '';
+
+  const [searchQuery, setSearchQuery] = useState(urlQuery);
   const [activeType, setActiveType] = useState<ComicType>('all');
   const [isColor, setIsColor] = useState(false);
   const [activeGenre, setActiveGenre] = useState('');
@@ -24,21 +30,32 @@ export default function SearchPage() {
   const [offset, setOffset] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [, startTransition] = useTransition();
-  const searchCacheRef = useRef<Map<string, ComicCardItem[]>>(new Map());
+  const searchCacheRef = useRef<Map<string, { items: ComicCardItem[]; timestamp: number }>>(new Map());
+  const requestIdRef = useRef(0);
+  const comicsRef = useRef<ComicCardItem[]>([]);
+
+  useEffect(() => {
+    comicsRef.current = comics;
+  }, [comics]);
+
+  useEffect(() => {
+    setSearchQuery(urlQuery);
+  }, [urlQuery]);
 
   const isFilterActive = activeType !== 'all' || isColor || Boolean(activeGenre);
 
-  const loadData = async (reset: boolean = true) => {
+  const loadData = async (reset: boolean = true, bypassCache: boolean = false) => {
+    const requestId = ++requestIdRef.current;
     const currentOffset = reset ? 0 : offset;
     const PAGE_LIMIT = 30;
     const cacheKey = `${searchQuery.trim().toLowerCase()}_${activeType}_${isColor}_${activeGenre}_${currentOffset}`;
 
     if (reset) {
-      if (searchCacheRef.current.has(cacheKey)) {
-        const cached = searchCacheRef.current.get(cacheKey)!;
-        setComics(cached);
+      const cached = !bypassCache ? searchCacheRef.current.get(cacheKey) : undefined;
+      if (cached && cached.items.length > 0 && Date.now() - cached.timestamp < CACHE_TTL_MS) {
+        setComics(cached.items);
         setOffset(PAGE_LIMIT);
-        setHasMore(cached.length >= 10);
+        setHasMore(cached.items.length >= 10);
         setIsLoading(false);
         setError(null);
         return;
@@ -60,24 +77,38 @@ export default function SearchPage() {
         offset: currentOffset,
       });
 
+      if (requestId !== requestIdRef.current) return;
+
       if (reset) {
-        searchCacheRef.current.set(cacheKey, results);
+        if (results.length > 0) {
+          searchCacheRef.current.set(cacheKey, { items: results, timestamp: Date.now() });
+        }
         setComics(results);
+        setHasMore(results.length >= 10);
       } else {
-        setComics(prev => {
-          const existingIds = new Set(prev.map(c => c.id));
-          const uniqueNew = results.filter(c => !existingIds.has(c.id));
-          return [...prev, ...uniqueNew];
-        });
+        const existingIds = new Set(comicsRef.current.map(c => c.id));
+        const uniqueNew = results.filter(c => !existingIds.has(c.id));
+        if (uniqueNew.length > 0) {
+          setComics(prev => {
+            const ids = new Set(prev.map(c => c.id));
+            return [...prev, ...uniqueNew.filter(c => !ids.has(c.id))];
+          });
+        }
+        setHasMore(uniqueNew.length > 0 && results.length >= 10);
       }
 
       setOffset(currentOffset + PAGE_LIMIT);
-      setHasMore(results.length >= 10);
     } catch {
+      if (requestId !== requestIdRef.current) return;
+      if (reset) {
+        setComics([]);
+      }
       setError('Gagal memuat hasil pencarian. Silakan coba kembali.');
     } finally {
-      setIsLoading(false);
-      setIsLoadingMore(false);
+      if (requestId === requestIdRef.current) {
+        setIsLoading(false);
+        setIsLoadingMore(false);
+      }
     }
   };
 
@@ -88,13 +119,23 @@ export default function SearchPage() {
       });
     }, searchQuery ? 400 : 0);
 
-    return () => clearTimeout(timer);
+    return () => {
+      clearTimeout(timer);
+      requestIdRef.current += 1;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchQuery, activeType, isColor, activeGenre]);
 
   const handleResetFilters = () => {
     setActiveType('all');
     setIsColor(false);
     setActiveGenre('');
+  };
+
+  const handleApplyFilters = (filters: SearchFilterValues) => {
+    setActiveType(filters.type);
+    setIsColor(filters.isColor);
+    setActiveGenre(filters.genre);
   };
 
   return (
@@ -216,7 +257,7 @@ export default function SearchPage() {
             <AlertCircle className="w-8 h-8 text-rose-400" />
             <p className="text-xs text-zinc-300">{error}</p>
             <button
-              onClick={() => loadData(true)}
+              onClick={() => loadData(true, true)}
               className="px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-lg text-xs font-medium transition-colors"
             >
               Coba Lagi
@@ -287,14 +328,19 @@ export default function SearchPage() {
         activeType={activeType}
         isColor={isColor}
         activeGenre={activeGenre}
-        onTypeChange={setActiveType}
-        onColorToggle={() => setIsColor(!isColor)}
-        onGenreChange={setActiveGenre}
-        onReset={handleResetFilters}
+        onApply={handleApplyFilters}
       />
 
       {/* Bottom Nav with 4 items: Home, Search, Favorit, History */}
       <BottomNav />
     </div>
+  );
+}
+
+export default function SearchPage() {
+  return (
+    <Suspense fallback={<div className="min-h-screen bg-zinc-950" />}>
+      <SearchPageContent />
+    </Suspense>
   );
 }

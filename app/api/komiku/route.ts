@@ -39,7 +39,10 @@ export async function GET(req: NextRequest) {
       }
 
       const comics = await searchKomiku(title);
-      return NextResponse.json({ comics }, { headers: effectiveCacheHeaders });
+      return NextResponse.json(
+        { comics },
+        { headers: comics.length > 0 ? effectiveCacheHeaders : NO_STORE_HEADERS }
+      );
     }
 
     if (action === 'detail') {
