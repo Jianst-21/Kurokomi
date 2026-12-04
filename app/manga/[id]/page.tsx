@@ -114,7 +114,7 @@ export default function MangaDetailPage() {
         }
       }
 
-      const historyItem = getComicLastRead(mangaId);
+      const historyItem = getComicLastRead(mangaId, detailData.title);
       if (historyItem) {
         setLastReadChapter({
           chapterId: historyItem.chapterId,
@@ -647,6 +647,7 @@ export default function MangaDetailPage() {
                 mangaId={comic.id}
                 chapters={activeChapters}
                 lastReadChapterId={lastReadChapter?.chapterId}
+                lastReadChapterNumber={lastReadChapter?.chapterNumber}
                 lang={selectedLang}
                 onRefresh={handleRefresh}
                 isRefreshing={isRefreshing}

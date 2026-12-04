@@ -29,7 +29,7 @@ export function HorizontalComicCard({ comic }: HorizontalComicCardProps) {
 
   useEffect(() => {
     const refresh = () => {
-      setLastRead(getComicLastRead(comic.id));
+      setLastRead(getComicLastRead(comic.id, comic.title));
       setFavorited(isFavorite(comic.id));
       setHasUpdate(hasComicUpdate(comic));
     };

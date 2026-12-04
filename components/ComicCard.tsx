@@ -25,7 +25,7 @@ export function ComicCard({ comic }: ComicCardProps) {
 
   useEffect(() => {
     const refresh = () => {
-      setHasRead(Boolean(getComicLastRead(comic.id)));
+      setHasRead(Boolean(getComicLastRead(comic.id, comic.title)));
       setHasUpdate(hasComicUpdate(comic));
     };
     refresh();

@@ -46,4 +46,22 @@ describe('ChapterList Component', () => {
     expect(screen.getByText('02/01/2023')).toBeInTheDocument();
     expect(screen.getByText('03/01/2023')).toBeInTheDocument();
   });
+
+  it('still highlights Terakhir Dibaca when chapter provider ID changes but chapter number matches', () => {
+    const providerChapters: ChapterItem[] = [
+      { id: 'softkomik--solo-leveling__50', chapter: '50', title: 'Chapter 50', publishAt: '2026-01-03', pagesCount: 25 },
+      { id: 'softkomik--solo-leveling__49', chapter: '49', title: 'Chapter 49', publishAt: '2026-01-02', pagesCount: 22 },
+    ];
+
+    render(
+      <ChapterList
+        mangaId="komiku--solo-leveling"
+        chapters={providerChapters}
+        lastReadChapterId="komiku--solo-leveling-chapter-50"
+        lastReadChapterNumber="50"
+      />
+    );
+
+    expect(screen.getByText(/Terakhir Dibaca/i)).toBeInTheDocument();
+  });
 });

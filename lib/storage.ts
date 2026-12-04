@@ -11,6 +11,35 @@ const HOME_SCROLL_KEY = 'kurokomi_home_scroll_v1';
 const HISTORY_SCROLL_KEY = 'kurokomi_history_scroll_v1';
 const COMIC_COVERS_KEY = 'kurokomi_comic_covers_v1';
 
+const MAX_HISTORY_ITEMS = 200;
+const MAX_READ_CHAPTERS = 2000;
+
+function stripProviderPrefix(id: string): string {
+  return (id || '').replace(/^(?:komikindo|softkomik|komiku|mangadex|mangapill|qimanga)--/, '').toLowerCase();
+}
+
+function normalizeTitleKey(title?: string): string {
+  return (title || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+function isHistoryItemFavorited(item: ReadingHistoryItem, favorites: ComicCardItem[]): boolean {
+  if (!favorites.length) return false;
+  const itemCleanId = stripProviderPrefix(item.mangaId);
+  const itemNormTitle = normalizeTitleKey(item.title);
+  return favorites.some(fav => {
+    if (fav.id === item.mangaId) return true;
+    if (itemCleanId && stripProviderPrefix(fav.id) === itemCleanId) return true;
+    if (itemNormTitle && normalizeTitleKey(fav.title) === itemNormTitle) return true;
+    return false;
+  });
+}
+
+function pruneHistoryPreservingFavorites(list: ReadingHistoryItem[]): ReadingHistoryItem[] {
+  if (list.length <= MAX_HISTORY_ITEMS) return list;
+  const favorites = getFavorites();
+  return list.filter((entry, idx) => idx < MAX_HISTORY_ITEMS || isHistoryItemFavorited(entry, favorites));
+}
+
 function isBrowser(): boolean {
   return typeof window !== 'undefined' && typeof window.localStorage !== 'undefined';
 }
@@ -70,14 +99,20 @@ export function markChapterAsRead(chapterId: string): void {
   if (!isBrowser() || !chapterId) return;
   try {
     const ids = getReadChapterIds();
-    if (!ids.includes(chapterId)) {
+    const existingIdx = ids.indexOf(chapterId);
+    if (existingIdx >= 0) {
+      // Refresh recency (LRU) so recently re-read chapters stay protected
+      ids.splice(existingIdx, 1);
       ids.push(chapterId);
-      if (ids.length > 500) {
-        ids.shift();
-      }
       localStorage.setItem(READ_CHAPTERS_KEY, JSON.stringify(ids));
-      notifyFavoritesChanged();
+      return;
     }
+    ids.push(chapterId);
+    if (ids.length > MAX_READ_CHAPTERS) {
+      ids.splice(0, ids.length - MAX_READ_CHAPTERS);
+    }
+    localStorage.setItem(READ_CHAPTERS_KEY, JSON.stringify(ids));
+    notifyFavoritesChanged();
   } catch (err) {
     console.error('Failed to mark chapter as read:', err);
   }
@@ -91,6 +126,30 @@ export function getFavorites(): ComicCardItem[] {
   } catch {
     return [];
   }
+}
+
+export function findFavoriteComic(mangaId: string, comicTitle?: string): ComicCardItem | undefined {
+  const list = getFavorites();
+  if (!list.length) return undefined;
+
+  const exact = list.find(c => c.id === mangaId);
+  if (exact) return exact;
+
+  const cleanId = stripProviderPrefix(mangaId);
+  if (cleanId) {
+    const slugMatch = list.find(c => stripProviderPrefix(c.id) === cleanId);
+    if (slugMatch) return slugMatch;
+  }
+
+  if (comicTitle) {
+    const norm = normalizeTitleKey(comicTitle);
+    if (norm) {
+      const titleMatch = list.find(c => normalizeTitleKey(c.title) === norm);
+      if (titleMatch) return titleMatch;
+    }
+  }
+
+  return undefined;
 }
 
 export function isFavorite(comicId: string): boolean {
@@ -173,10 +232,8 @@ export function saveHistory(item: ReadingHistoryItem): void {
     list = list.filter(h => h.mangaId !== item.mangaId);
     list.unshift(item);
 
-    // Keep at most 100 recent entries
-    if (list.length > 100) {
-      list = list.slice(0, 100);
-    }
+    // Keep at most MAX_HISTORY_ITEMS recent non-favorite entries while preserving all favorited comics
+    list = pruneHistoryPreservingFavorites(list);
 
     localStorage.setItem(HISTORY_KEY, JSON.stringify(list));
     notifyFavoritesChanged();
@@ -273,12 +330,14 @@ export function importUserData(jsonString: string): { success: boolean; count: n
           }
         }
       }
-      // Sort history descending by readAt
-      const sortedHistory = Array.from(historyMap.values()).sort((a, b) => {
-        const timeA = a.readAt ? new Date(a.readAt).getTime() : 0;
-        const timeB = b.readAt ? new Date(b.readAt).getTime() : 0;
-        return timeB - timeA;
-      }).slice(0, 100);
+      // Sort history descending by readAt and preserve favorited comics
+      const sortedHistory = pruneHistoryPreservingFavorites(
+        Array.from(historyMap.values()).sort((a, b) => {
+          const timeA = a.readAt ? new Date(a.readAt).getTime() : 0;
+          const timeB = b.readAt ? new Date(b.readAt).getTime() : 0;
+          return timeB - timeA;
+        })
+      );
       localStorage.setItem(HISTORY_KEY, JSON.stringify(sortedHistory));
     }
 
@@ -293,7 +352,7 @@ export function importUserData(jsonString: string): { success: boolean; count: n
           }
         }
       }
-      localStorage.setItem(READ_CHAPTERS_KEY, JSON.stringify(Array.from(currentChapters).slice(-500)));
+      localStorage.setItem(READ_CHAPTERS_KEY, JSON.stringify(Array.from(currentChapters).slice(-MAX_READ_CHAPTERS)));
     }
 
     return { success: true, count: restoredCount };

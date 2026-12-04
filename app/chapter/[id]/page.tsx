@@ -29,6 +29,8 @@ import {
 } from '@/lib/aggregator';
 import {
   saveHistory,
+  markChapterAsRead,
+  findFavoriteComic,
   saveChapterScrollPosition,
   getSavedChapterScrollPosition,
   getComicLastRead,
@@ -103,18 +105,22 @@ export default function ReaderPage() {
     setReaderMode(getStoredReaderMode());
   }, []);
 
-  const loadChapter = async () => {
+  const loadChapter = async (isCancelled: () => boolean = () => false) => {
     if (!chapterId) return;
     setIsLoading(true);
     setError(null);
 
     try {
       const pageUrls = await fetchChapterPages(chapterId);
+      if (isCancelled()) return;
       if (!pageUrls.length) {
         throw new Error('Halaman chapter tidak dapat dimuat.');
       }
       setPages(pageUrls);
       setIsLoading(false);
+
+      // Immediately mark chapter as read so quick exits still record progress
+      markChapterAsRead(chapterId);
 
       // Restore saved reading position as soon as pages are ready
       const saved = getSavedChapterScrollPosition(chapterId);
@@ -127,7 +133,7 @@ export default function ReaderPage() {
       }
 
       // Resolve comic metadata and chapters in the background without blocking the reader view
-      let targetMangaId = mangaId;
+      let targetMangaId = initialMangaId || mangaId;
       if (!targetMangaId) {
         if (chapterId.startsWith('softkomik--')) {
           const raw = chapterId.replace(/^softkomik--/, '');
@@ -168,6 +174,7 @@ export default function ReaderPage() {
           }
         } else {
           const resolved = await fetchMangaIdFromChapter(chapterId);
+          if (isCancelled()) return;
           if (resolved) {
             targetMangaId = resolved;
             setMangaId(resolved);
@@ -176,11 +183,53 @@ export default function ReaderPage() {
       }
 
       if (targetMangaId) {
+        const extractedNum = extractChapterNumber(chapterId);
+        const existingFav = findFavoriteComic(targetMangaId);
+        const existingHistory = getComicLastRead(targetMangaId, comic?.title || existingFav?.title);
+
+        // Save history immediately using local metadata (favorites / previous history / loaded comic)
+        // so reading progress is never lost if provider fetches are slow or fail
+        const immediateMeta = comic || existingFav || existingHistory;
+        if (immediateMeta && !isCancelled()) {
+          const immediateChNum =
+            extractedNum ||
+            (existingHistory?.chapterId === chapterId ? existingHistory.chapterNumber : undefined);
+          if (immediateChNum) {
+            saveHistory({
+              mangaId: targetMangaId,
+              title: immediateMeta.title,
+              coverUrl: immediateMeta.coverUrl,
+              type: immediateMeta.type,
+              chapterId: chapterId,
+              chapterNumber: immediateChNum,
+              readAt: new Date().toISOString(),
+            });
+          }
+        }
+
         const detailData = comic || (await fetchUnifiedComicDetail(targetMangaId));
+        if (isCancelled()) return;
+
         if (detailData) {
           setComic(detailData);
 
+          const anchorMangaId = targetMangaId || detailData.id;
+          // Persist history as soon as detailData is available (before slow multi-provider chapter fetch)
+          if (extractedNum) {
+            saveHistory({
+              mangaId: anchorMangaId,
+              title: detailData.title,
+              coverUrl: detailData.coverUrl,
+              type: detailData.type,
+              chapterId: chapterId,
+              chapterNumber: extractedNum,
+              readAt: new Date().toISOString(),
+            });
+          }
+
           const { idChapters, enChapters } = await fetchUnifiedChapters(detailData);
+          if (isCancelled()) return;
+
           const activeList = resolveActiveChapters(chapterId, idChapters, enChapters, langParam);
           if (activeList.length > 0) {
             setChapters(activeList);
@@ -188,16 +237,15 @@ export default function ReaderPage() {
 
           // Extract chapter number for history robustly across all providers
           const matchedCh = findChapterMatch(activeList, chapterId);
-          const extractedNum = extractChapterNumber(chapterId);
-          const existingHistory = targetMangaId ? getComicLastRead(targetMangaId) : undefined;
+          const latestExisting = getComicLastRead(anchorMangaId, detailData.title);
           const chNum =
             matchedCh?.chapter ||
             extractedNum ||
-            (existingHistory?.chapterId === chapterId ? existingHistory.chapterNumber : undefined) ||
+            (latestExisting?.chapterId === chapterId ? latestExisting.chapterNumber : undefined) ||
             '1';
 
           saveHistory({
-            mangaId: detailData.id,
+            mangaId: anchorMangaId,
             title: detailData.title,
             coverUrl: detailData.coverUrl,
             type: detailData.type,
@@ -208,20 +256,28 @@ export default function ReaderPage() {
         }
       }
     } catch {
-      setError('Gagal memuat halaman chapter. Silakan periksa koneksi Anda.');
+      if (!isCancelled()) {
+        setError('Gagal memuat halaman chapter. Silakan periksa koneksi Anda.');
+      }
     } finally {
-      setIsLoading(false);
+      if (!isCancelled()) {
+        setIsLoading(false);
+      }
     }
   };
 
   useEffect(() => {
-    loadChapter();
+    let cancelled = false;
+    loadChapter(() => cancelled);
     const saved = getSavedChapterScrollPosition(chapterId);
     if (saved && typeof saved.pageIndex === 'number' && saved.pageIndex > 0) {
       setCurrentPageIndex(saved.pageIndex);
     } else {
       setCurrentPageIndex(0);
     }
+    return () => {
+      cancelled = true;
+    };
   }, [chapterId]);
 
   const isManga = comic?.type === 'manga';

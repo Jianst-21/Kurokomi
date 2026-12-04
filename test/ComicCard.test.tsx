@@ -3,7 +3,7 @@ import React from 'react';
 import { render, screen } from '@testing-library/react';
 import { ComicCard } from '@/components/ComicCard';
 import { ComicCardItem } from '@/lib/types';
-import { toggleFavorite } from '@/lib/storage';
+import { toggleFavorite, saveHistory } from '@/lib/storage';
 
 describe('ComicCard Red Dot Update Indicator', () => {
   beforeEach(() => {
@@ -30,5 +30,28 @@ describe('ComicCard Red Dot Update Indicator', () => {
     render(<ComicCard comic={comic} />);
     const dot = screen.getByLabelText('Update baru');
     expect(dot).toBeDefined();
+  });
+
+  it('shows Dibaca badge via title fallback when history was saved under a different provider slug', () => {
+    const comic: ComicCardItem = {
+      id: 'komiku--solo-leveling',
+      title: 'Solo Leveling',
+      coverUrl: 'https://example.com/sl.jpg',
+      type: 'manhwa',
+      latestChapter: 'Ch. 179',
+    };
+
+    saveHistory({
+      mangaId: 'komikindo--solo-leveling-sub-indo',
+      title: 'Solo Leveling',
+      coverUrl: 'https://example.com/sl.jpg',
+      type: 'manhwa',
+      chapterId: 'komikindo--solo-leveling-chapter-179',
+      chapterNumber: '179',
+      readAt: new Date().toISOString(),
+    });
+
+    render(<ComicCard comic={comic} />);
+    expect(screen.getByText('Dibaca')).toBeInTheDocument();
   });
 });

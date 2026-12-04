@@ -32,6 +32,8 @@ vi.mock('@/lib/aggregator', async (importOriginal) => {
 
 vi.mock('@/lib/storage', () => ({
   saveHistory: vi.fn(),
+  markChapterAsRead: vi.fn(),
+  findFavoriteComic: vi.fn().mockReturnValue(undefined),
   getSavedChapterScrollPosition: vi.fn().mockReturnValue(null),
   saveChapterScrollPosition: vi.fn(),
   getComicLastRead: vi.fn().mockReturnValue(undefined),

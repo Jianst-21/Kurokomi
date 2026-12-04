@@ -7,25 +7,51 @@ import { ChapterItem } from '@/lib/types';
 import { sortChapters } from '@/lib/mangadex';
 import { formatChapterDate } from '@/lib/date';
 import { getReadChapterIds } from '@/lib/storage';
+import { normalizeChapterKey, extractChapterNumber } from '@/lib/aggregator';
 
 interface ChapterListProps {
   mangaId: string;
   chapters: ChapterItem[];
   lastReadChapterId?: string;
+  lastReadChapterNumber?: string;
   lang?: string;
   onRefresh?: () => void;
   isRefreshing?: boolean;
 }
 
-export function ChapterList({ mangaId, chapters, lastReadChapterId, lang, onRefresh, isRefreshing }: ChapterListProps) {
+export function ChapterList({
+  mangaId,
+  chapters,
+  lastReadChapterId,
+  lastReadChapterNumber,
+  lang,
+  onRefresh,
+  isRefreshing,
+}: ChapterListProps) {
   const [ascending, setAscending] = useState(false);
   const [readIds, setReadIds] = useState<Set<string>>(new Set());
 
   useEffect(() => {
-    setReadIds(new Set(getReadChapterIds()));
+    const syncReadIds = () => setReadIds(new Set(getReadChapterIds()));
+    syncReadIds();
+
+    window.addEventListener('kurokomi_favorites_updated', syncReadIds);
+    window.addEventListener('storage', syncReadIds);
+    return () => {
+      window.removeEventListener('kurokomi_favorites_updated', syncReadIds);
+      window.removeEventListener('storage', syncReadIds);
+    };
   }, []);
 
   const sorted = sortChapters(chapters, ascending);
+  const targetLastReadNum = lastReadChapterNumber
+    ? normalizeChapterKey(lastReadChapterNumber)
+    : lastReadChapterId
+      ? (() => {
+          const extracted = extractChapterNumber(lastReadChapterId);
+          return extracted ? normalizeChapterKey(extracted) : null;
+        })()
+      : null;
 
   return (
     <div className="flex flex-col gap-3">
@@ -62,7 +88,9 @@ export function ChapterList({ mangaId, chapters, lastReadChapterId, lang, onRefr
       {/* Chapters Stack */}
       <div className="flex flex-col gap-1.5">
         {sorted.map(ch => {
-          const isLastRead = ch.id === lastReadChapterId;
+          const isLastRead =
+            ch.id === lastReadChapterId ||
+            (targetLastReadNum !== null && normalizeChapterKey(ch.chapter) === targetLastReadNum);
           const isRead = isLastRead || readIds.has(ch.id);
           const formattedDate = formatChapterDate(ch.publishAt);
           const hasCustomTitle = Boolean(

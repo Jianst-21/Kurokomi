@@ -486,5 +486,53 @@ describe('LocalStorage Helper', () => {
       const reSorted = sortFavoritesByLatestUpdate(getFavorites());
       expect(reSorted[0].id).toBe('c-b');
     });
+
+    it('never evicts favorited comic from reading history even after reading 250 other comics', () => {
+      const favComic: ComicCardItem = {
+        id: 'komiku--my-favorite',
+        title: 'My Favorite Comic',
+        coverUrl: 'https://example.com/fav.jpg',
+        type: 'manhwa',
+        latestChapter: 'Ch. 50',
+        latestChapterId: 'komiku--my-favorite-chapter-50',
+      };
+
+      toggleFavorite(favComic);
+      saveHistory({
+        mangaId: 'komiku--my-favorite',
+        title: 'My Favorite Comic',
+        coverUrl: 'https://example.com/fav.jpg',
+        type: 'manhwa',
+        chapterId: 'komiku--my-favorite-chapter-50',
+        chapterNumber: '50',
+        readAt: '2026-01-01T00:00:00Z',
+      });
+
+      // Read 250 other non-favorite comics
+      for (let i = 1; i <= 250; i++) {
+        saveHistory({
+          mangaId: `komiku--other-comic-${i}`,
+          title: `Other Comic ${i}`,
+          coverUrl: '',
+          type: 'manhwa',
+          chapterId: `komiku--other-comic-${i}-chapter-1`,
+          chapterNumber: '1',
+          readAt: new Date(2026, 0, 2, 0, i).toISOString(),
+        });
+      }
+
+      // Favorited comic's last read must still exist and NOT trigger a false new update
+      expect(getComicLastRead('komiku--my-favorite', 'My Favorite Comic')).toBeDefined();
+      expect(getComicLastRead('komiku--my-favorite', 'My Favorite Comic')?.chapterNumber).toBe('50');
+      expect(hasComicUpdate(favComic)).toBe(false);
+    });
+
+    it('retains more than 500 read chapter IDs without premature eviction', () => {
+      markChapterAsRead('ch-fav-old');
+      for (let i = 1; i <= 600; i++) {
+        markChapterAsRead(`ch-other-${i}`);
+      }
+      expect(isChapterRead('ch-fav-old')).toBe(true);
+    });
   });
 });
